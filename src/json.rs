@@ -82,41 +82,16 @@ where
 }
 
 #[derive(Debug)]
-pub struct JsonVec<T>(pub Vec<T>);
-
-impl<T> ::redis::FromRedisValue for JsonVec<T>
-where
-    T: DeserializeOwned,
-{
-    fn from_redis_value(v: &Value) -> RedisResult<Self> {
-        match *v {
-            Value::Array(ref arr) => {
-                Ok(JsonVec(arr.iter().try_fold(Vec::with_capacity(arr.len()), |mut acc, val| {
-                    acc.push(Json::from_redis_value(val)?.0);
-                    Result::<Vec<T>, redis::RedisError>::Ok(acc)
-                })?))
-            }
-            _ => Err(::redis::RedisError::from((
-                ::redis::ErrorKind::TypeError,
-                "Response was of incompatible type",
-                format!("Response type not a RedisJSON deserializable Array. (response was {v:?})"),
-            ))),
-        }
-    }
-}
-
-#[derive(Debug)]
 pub struct JsonOpt<T>(pub Option<T>);
 
 impl<T> ::redis::FromRedisValue for JsonOpt<T>
 where
     T: DeserializeOwned,
 {
-    fn from_redis_value(v: &Value) -> RedisResult<Self> {
-        match *v {
+    fn from_redis_value(v: Value) -> Result<JsonOpt<T>, ParsingError> {
+        match v {
             Value::Nil => Ok(JsonOpt(None)),
-            _ => Json::<T>::from_redis_value(&v)
-                .map(|Json(val)| JsonOpt(Some(val))),
+            value => Json::from_redis_value(value).map(|Json(deser)| JsonOpt(Some(deser))),
         }
     }
 }
