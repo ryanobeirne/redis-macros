@@ -70,41 +70,41 @@ pub fn from_redis_value_macro(input: TokenStream) -> TokenStream {
 
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let has_types = generics
-        .params
-        .iter()
-        .any(|g| matches!(g, GenericParam::Type(_)));
+    let mut where_clause_extended = where_clause.cloned();
 
-    let where_with_serialize = if let Some(w) = where_clause {
-        quote! { #w, #ident #ty_generics : serde::de::DeserializeOwned }
-    } else if has_types {
-        quote! { where #ident #ty_generics : serde::de::DeserializeOwned }
-    } else {
-        quote! {}
-    };
+    // Add serde constraints for each type parameter
+    for param in &generics.params {
+        if let GenericParam::Type(type_param) = param {
+            let ident = &type_param.ident;
+            let constraint = syn::parse_quote! { #ident : ::serde::de::DeserializeOwned };
+
+            if let Some(ref mut w) = where_clause_extended {
+                w.predicates.push(constraint);
+            } else {
+                where_clause_extended = Some(syn::parse_quote! { where #constraint });
+            }
+        }
+    }
+
+    let where_with_serialize = where_clause_extended
+        .as_ref()
+        .map(|w| quote! { #w })
+        .unwrap_or(quote! {});
 
     let failed_parse_error = quote! {
-        Err(redis::RedisError::from((
-            redis::ErrorKind::TypeError,
-            "Response was of incompatible type",
-            format!("Response type not deserializable to {} with {}. (response was {:?})", #ident_str, #serializer_str, v)
-        )))
+        ::std::result::Result::Err(::std::format!("Response type not deserializable to {} with {}. (response was {:?})", #ident_str, #serializer_str, v).into())
     };
 
     // If the parsing failed, the issue might simply be that the user is using a RedisJSON command
-    // RedisJSON commands wrap the response into square brackets for some godforesaken reason
+    // RedisJSON commands wrap the response into square brackets for some godforsaken reason
     // We can try removing the brackets and try the parse again
     let redis_json_hack = quote! {
         let mut ch = s.chars();
-        if ch.next() == Some('[') && ch.next_back() == Some(']') {
-            if let Ok(s) = #serializer::from_str(ch.as_str()) {
-                Ok(s)
+        if ch.next() == ::std::option::Option::Some('[') && ch.next_back() == ::std::option::Option::Some(']') {
+            if let ::std::result::Result::Ok(s) = #serializer::from_str(ch.as_str()) {
+                ::std::result::Result::Ok(s)
             } else {
-                Err(redis::RedisError::from((
-                redis::ErrorKind::TypeError,
-                "Response was of incompatible type",
-                format!("Response type not RedisJSON deserializable to {}. (response was {:?})", #ident_str, v)
-            )))
+                ::std::result::Result::Err(::std::format!("Response type not RedisJSON deserializable to {}. (response was {:?})", #ident_str, v).into())
             }
         } else {
             #failed_parse_error
@@ -120,28 +120,20 @@ pub fn from_redis_value_macro(input: TokenStream) -> TokenStream {
 
     quote! {
         impl #impl_generics redis::FromRedisValue for #ident #ty_generics #where_with_serialize {
-            fn from_redis_value(v: &redis::Value) -> redis::RedisResult<Self> {
-                match *v {
+            fn from_redis_value(v: redis::Value) -> ::std::result::Result<Self, redis::ParsingError> {
+                match v {
                     redis::Value::BulkString(ref bytes) => {
-                        if let Ok(s) = std::str::from_utf8(bytes) {
-                            if let Ok(s) = #serializer::from_str(s) {
-                                Ok(s)
+                        if let ::std::result::Result::Ok(s) = ::std::str::from_utf8(bytes) {
+                            if let ::std::result::Result::Ok(s) = #serializer::from_str(s) {
+                                ::std::result::Result::Ok(s)
                             } else {
                                 #failed_parse
                             }
                         } else {
-                            Err(redis::RedisError::from((
-                                redis::ErrorKind::TypeError,
-                                "Response was of incompatible type",
-                                format!("Response was not valid UTF-8 string. (response was {:?})", v)
-                            )))
+                            ::std::result::Result::Err(::std::format!("Response was not valid UTF-8 string. (response was {:?})", v).into())
                         }
                     },
-                    _ => Err(redis::RedisError::from((
-                        redis::ErrorKind::TypeError,
-                        "Response was of incompatible type",
-                        format!("Response type was not deserializable to {}. (response was {:?})", #ident_str, v)
-                    ))),
+                    _ => ::std::result::Result::Err(::std::format!("Response type was not deserializable to {}. (response was {:?})", #ident_str, v).into()),
                 }
             }
         }
@@ -201,29 +193,39 @@ pub fn to_redis_args_macro(input: TokenStream) -> TokenStream {
 
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
-    let has_types = generics
-        .params
-        .iter()
-        .any(|g| matches!(g, GenericParam::Type(_)));
+    let mut where_clause_extended = where_clause.cloned();
 
-    let where_with_serialize = if let Some(w) = where_clause {
-        quote! { #w, #ident #ty_generics : serde::Serialize }
-    } else if has_types {
-        quote! { where #ident #ty_generics : serde::Serialize }
-    } else {
-        quote! {}
-    };
+    // Add serde constraints for each type parameter
+    for param in &generics.params {
+        if let GenericParam::Type(type_param) = param {
+            let ident = &type_param.ident;
+            let constraint = syn::parse_quote! { #ident : ::serde::Serialize };
+
+            if let Some(ref mut w) = where_clause_extended {
+                w.predicates.push(constraint);
+            } else {
+                where_clause_extended = Some(syn::parse_quote! { where #constraint });
+            }
+        }
+    }
+
+    let where_with_serialize = where_clause_extended
+        .as_ref()
+        .map(|w| quote! { #w })
+        .unwrap_or(quote! {});
 
     quote! {
         impl #impl_generics redis::ToRedisArgs for #ident #ty_generics #where_with_serialize {
             fn write_redis_args<W>(&self, out: &mut W)
             where
-                W: ?Sized + redis::RedisWrite,
+                W: ?::std::marker::Sized + redis::RedisWrite,
             {
                 let buf = #serializer::to_string(&self).unwrap();
                 out.write_arg(&buf.as_bytes())
             }
         }
+
+        impl #impl_generics redis::ToSingleRedisArg for #ident #ty_generics #where_with_serialize {}
     }
     .into()
 }
